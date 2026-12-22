@@ -2,23 +2,22 @@
  * SeaTraffic
  *
  * (c) Jonathan Harris 2012
+ * (c) Tony Wroblewski 2026
+ *
+ * Modified 22 December 2026 by Tony Wroblewski: updated for X-Plane 12, live ships.
  *
  */
 
 #include "seatraffic.h"
 
 #if IBM
-#  include <windows.h>
 BOOL APIENTRY DllMain(HANDLE hModule, DWORD ul_reason, LPVOID lpReserved)
 { return TRUE; }
-#elif APL
-#  include <CoreFoundation/CFString.h>
-#  include <CoreFoundation/CFURL.h>
 #endif
 
 
 /* Globals */
-static char mypath[PATH_MAX], *relpath;
+static char syspath[PATH_MAX], mypath[PATH_MAX], *relpath;
 
 /* Ship types. Order must match ship_kind_t enum */
 const ship_t ships[ship_kind_count] =
@@ -34,22 +33,23 @@ const ship_t ships[ship_kind_count] =
     { 10, 76, "veh/big" },	/* ~19.5 knots */
     {  8, 95, "cargo"   },	/* ~15.5 knots */
     {  8,125, "tanker"  },	/* ~15.5 knots */
+    {  3,  6, "sail"    },	/*  ~6   knots */
+    {  5, 10, "work"    },	/*  ~9.5 knots */
 };
 
 
 static XPLMDataRef ref_view_x, ref_view_y, ref_view_z, ref_view_h;
-static XPLMDataRef ref_plane_lat, ref_plane_lon, ref_night, ref_monotonic, ref_renopt=0, ref_rentype;
-static XPLMObjectRef wake_big_ref, wake_med_ref, wake_sml_ref;
-static float last_frame=0;		/* last time we recalculated */
-static int done_init=0, need_recalc=1;
+static XPLMDataRef ref_plane_lat, ref_plane_lon, ref_monotonic, ref_renopt=0;
+static XPLMFlightLoopID flight_loop=NULL;
+static int need_recalc=1;
 static tile_t current_tile={0,0};
 static int active_n=0;
 static int active_max = ACTIVE_DEFAULT;
 static active_route_t *active_routes = NULL;
-static XPLMMenuID my_menu_id;
-static int do_wakes=0;
+static XPLMMenuID menu = NULL;
+static int menu_live, menu_status, menu_credit;	/* menu items */
 #ifdef DO_LOCAL_MAP
-static int do_local_map=0;
+static XPLMMapLayerID map_layer = NULL;
 #endif
 #ifdef DO_ACTIVE_LIST
 static XPLMWindowID windowId = NULL;
@@ -64,21 +64,6 @@ static inline int inrange(tile_t tile, loc_t loc)
 {
     return ((abs(tile.south - (int) floorf(loc.lat)) <= TILE_RANGE) &&
             (abs(tile.west  - (int) floorf(loc.lon)) <= TILE_RANGE));
-}
-
-static inline int indrawrange(float xdist, float ydist)
-{
-    return (xdist*xdist + ydist*ydist <= DRAW_DISTANCE*DRAW_DISTANCE);
-}
-
-static inline int inreflectrange(float xdist, float ydist)
-{
-    return (xdist*xdist + ydist*ydist <= DRAW_REFLECT*DRAW_REFLECT);
-}
-
-static inline int inwakerange(float xdist, float ydist)
-{
-    return (xdist*xdist + ydist*ydist <= DRAW_WAKE*DRAW_WAKE);
 }
 
 
@@ -142,6 +127,17 @@ static int tooclose(active_route_t *active_routes, loc_t loc, int distance)
 }
 
 
+/* Remove nth active route */
+static void retire(int n)
+{
+    active_route_t *a = active_route_get(active_routes, n);
+    ship_hide(&a->drawn);
+    XPLMDestroyProbe(a->ref_probe);
+    active_route_pop(&active_routes, n);
+    active_n--;
+}
+
+
 /* Adjust active routes */
 static void recalc(void)
 {
@@ -159,10 +155,8 @@ static void recalc(void)
     {
         if (!inrange(current_tile, a->route->path[a->last_node]))	/* FIXME: Should check on current position, not last_node */
         {
-            XPLMDestroyProbe(a->ref_probe);				/* Deallocate resources */
-            active_route_pop(&active_routes, active_i);			/* retire out-of-range route */
+            retire(active_i);
             a=active_route_get(active_routes, active_i);		/* get pointer to next item */
-            active_n--;
         }
         else
         {
@@ -174,8 +168,7 @@ static void recalc(void)
     /* Or if rendering options have changed */
     while (active_n > active_max)
     {
-        active_route_pop(&active_routes, rand() % (active_max-active_n));	/* retire a random route */
-        active_n--;
+        retire(rand() % active_n);	/* retire a random route */
     }
 
     if (active_n >= active_max) { return; }	/* We have enough routes */
@@ -205,17 +198,14 @@ static void recalc(void)
 
         while ((active_n < active_max) && candidate_n)
         {
-            int obj_n;
             ship_models_t *models;
             route_t *newroute = route_list_pop(&candidates, rand() % candidate_n--);
-            active_n++;
             if (!(a = active_route_add(&active_routes))) { break; }	/* Alloc failure! */
+            active_n++;
             a->ship=&ships[newroute->ship_kind];
             a->route=newroute;
             a->altmsl=0;
             a->ref_probe=XPLMCreateProbe(xplm_ProbeY);
-            a->drawinfo.structSize=sizeof(XPLMDrawInfo_t);
-            a->drawinfo.pitch=a->drawinfo.roll=0;
 
             /* Find a starting node */
             if (inrange(current_tile, newroute->path[0]) && !tooclose(active_routes->next, newroute->path[0], SHIP_SPACING * a->ship->semilen))
@@ -276,11 +266,9 @@ static void recalc(void)
 
             /* Choose ship model based on starting node's tile */
             models = models_for_tile((int) floorf(newroute->path[a->last_node].lat), (int) floorf(newroute->path[a->last_node].lon)) + a->route->ship_kind;
-            obj_n = rand() % models->obj_n;
-            a->object_ref = &models->refs[obj_n];	/* May be NULL until async load completes */
-            a->object_name = models->names[obj_n];
+            ship_init(&a->drawn, models->objs[rand() % models->obj_n]);
 
-            a->new_node=1;		/* Tell drawships() to calculate state */
+            a->new_node=1;		/* Tell updateships() to calculate state */
             a->next_time = a->last_time + distanceto(newroute->path[a->last_node], newroute->path[a->last_node+a->direction]) / a->ship->speed;
         }
         active_route_sort(&active_routes, active_n);	/* Sort active routes by object name for more efficient drawing */
@@ -289,7 +277,8 @@ static void recalc(void)
 }
 
 
-static int drawupdate(void)
+/* Work out where the ships are now */
+static void updateships(void)
 {
     static float next_hdg_update=0.0f;
 
@@ -309,7 +298,7 @@ static int drawupdate(void)
         recalc();
     }
 
-    if (active_n==0) { return 1; }	/* Nothing to do */
+    if (active_n==0) { return; }	/* Nothing to do */
 
     probeinfo.structSize = sizeof(XPLMProbeInfo_t);
 
@@ -324,7 +313,7 @@ static int drawupdate(void)
 #endif
     }
 
-    /* Draw ships */
+    /* Move ships */
     active_i=0;
     a=active_routes;
     while (active_i<active_n)
@@ -332,7 +321,7 @@ static int drawupdate(void)
         double x, y, z;			/* OpenGL coords */
         route_t *route=a->route;
 
-        if (now >= a->next_time)
+        if (now >= a->next_time && !a->new_node)	/* New routes need their initial state calculated first */
         {
             /* Time for next node */
             a->last_node+=a->direction;
@@ -378,7 +367,7 @@ static int drawupdate(void)
         }
         else if ((a->last_node+a->direction < 0) || (a->last_node+a->direction >= route->pathlen))
         {
-            /* Ship is lingering at end of route - re-use location and drawinfo heading from last drawships() callback */
+            /* Ship is lingering at end of route - re-use location and drawinfo heading from last time */
         }
         else
         {
@@ -387,7 +376,7 @@ static int drawupdate(void)
             if (do_hdg_update && (a->next_time-now > HDG_HOLD_TIME))	/* Don't update heading when approaching next node to prevent squirreliness */
             {
                 loc_t loc={a->loc.lat, a->loc.lon};	/* Down to float */
-                a->drawinfo.heading=headingto(loc, route->path[a->last_node+a->direction]) * (float) (180*M_1_PI);
+                a->drawn.drawinfo.heading=headingto(loc, route->path[a->last_node+a->direction]) * (float) (180*M_1_PI);
             }
         }
 
@@ -395,7 +384,7 @@ static int drawupdate(void)
         {
             /* Update state after ship visits new node. Assumes last_node and last_time already updated. */
             a->last_hdg = headingto(a->route->path[a->last_node], a->route->path[a->last_node+a->direction]);
-            a->drawinfo.heading=a->last_hdg * (float) (180*M_1_PI);
+            a->drawn.drawinfo.heading=a->last_hdg * (float) (180*M_1_PI);
             displaced(route->path[a->last_node], a->last_hdg, a->ship->semilen + (now-a->last_time)*a->ship->speed, &(a->loc));
             a->next_time = a->last_time + distanceto(route->path[a->last_node], route->path[a->last_node+a->direction]) / a->ship->speed;
             if ((a->last_node+a->direction == 0) || (a->last_node+a->direction == route->pathlen-1))
@@ -420,25 +409,180 @@ static int drawupdate(void)
 
         /* In local co-ordinates for drawing */
         XPLMWorldToLocal(a->loc.lat, a->loc.lon, a->altmsl, &x, &y, &z);
-        a->drawinfo.x=x; a->drawinfo.y=y; a->drawinfo.z=z;	/* double -> float */
+        a->drawn.drawinfo.x=x; a->drawn.drawinfo.y=y; a->drawn.drawinfo.z=z;	/* double -> float */
 
         a->new_node=0;
         a=a->next;
         active_i++;
     }
-
-    return 1;
 }
 
 
-/* XPLMRegisterDrawCallback callback */
-static int drawships(XPLMDrawingPhase inPhase, int inIsBefore, void *inRefcon)
+static void readrenopt(void)
 {
+    if (ref_renopt)
+    {
+        int new_active_max = XPLMGetDatai(ref_renopt) * RENDERING_SCALE;
+        if (new_active_max > ACTIVE_MAX) { new_active_max = ACTIVE_MAX; }
+        if (active_max != new_active_max)
+        {
+            active_max = new_active_max;
+            need_recalc = 1;
+        }
+    }
+}
+
+
+/* Convert path to posix style in-place */
+static void posixify(char *path)
+{
+#if IBM
+    char *c;
+    for (c=path; *c; c++) if (*c=='\\') *c='/';
+#endif
+}
+
+
+/* Strip last component from path, leaving trailing slash */
+static int parentdir(char *path)
+{
+    size_t len = strlen(path);
+    char *c;
+    if (len && path[len-1]=='/') { path[len-1]='\0'; }
+    if (!(c=strrchr(path, '/'))) { return 0; }
+    *(c+1)='\0';
+    return -1;
+}
+
+
+/* Path of our preferences file */
+static int prefspath(char *path, size_t size)
+{
+    char buffer[PATH_MAX] = "";
+    XPLMGetPrefsPath(buffer);	/* Path of a file in the preferences folder */
+    posixify(buffer);
+    if (!parentdir(buffer)) { return 0; }
+    snprintf(path, size, "%sSeaTraffic.prf", buffer);
+    return -1;
+}
+
+
+/* Did the user want live ships? */
+static int readprefs(void)
+{
+    char buffer[PATH_MAX];
+    int live = 1;
+    FILE *h;
+
+    if (prefspath(buffer, sizeof(buffer)) && (h = fopen(buffer, "r")))
+    {
+        while (fgets(buffer, sizeof(buffer), h)) { sscanf(buffer, "live_ships %d", &live); }
+        fclose(h);
+    }
+    return live;
+}
+
+
+static void writeprefs(int live)
+{
+    char buffer[PATH_MAX];
+    FILE *h;
+
+    if (prefspath(buffer, sizeof(buffer)) && (h = fopen(buffer, "w")))
+    {
+        fprintf(h, "live_ships %d\n", live);
+        fclose(h);
+    }
+    else
+    {
+        XPLMDebugString("SeaTraffic: Can't write preferences file\n");
+    }
+}
+
+
+static void enablelive(int live)
+{
+    live = live_enable(live);
+    XPLMCheckMenuItem(menu, menu_live, live ? xplm_Menu_Checked : xplm_Menu_Unchecked);
+}
+
+
+static void menuhandler(void *inMenuRef, void *inItemRef)
+{
+    XPLMMenuCheck checked = xplm_Menu_NoCheck;
+
+    if (inItemRef != &menu_live) { return; }
+    XPLMCheckMenuItemState(menu, menu_live, &checked);
+    enablelive(checked != xplm_Menu_Checked);
+    writeprefs(checked != xplm_Menu_Checked);
+}
+
+
+static void createmenu(void)
+{
+    XPLMMenuID plugins = XPLMFindPluginsMenu();
+
+    menu = XPLMCreateMenu("Sea Traffic", plugins, XPLMAppendMenuItem(plugins, "Sea Traffic", NULL, 0), menuhandler, NULL);
+    menu_live = XPLMAppendMenuItem(menu, "Show live ships", &menu_live, 0);
+    XPLMAppendMenuSeparator(menu);
+    menu_status = XPLMAppendMenuItem(menu, "Showing ferry routes", NULL, 0);
+    XPLMEnableMenuItem(menu, menu_status, 0);
+    menu_credit = -1;		/* Added when we know who to credit */
+}
+
+
+/* Tell the user what's going on */
+static void updatemenu(void)
+{
+    static char status[128], credit[AIS_CREDIT_MAX + 32];
+    char buffer[sizeof(credit)];
+
+    live_status(buffer, sizeof(status));
+    if (strcmp(buffer, status))
+    {
+        strcpy(status, buffer);
+        XPLMSetMenuItemName(menu, menu_status, status, 0);
+    }
+
+    if (*live_credit())
+    {
+        snprintf(buffer, sizeof(buffer), "Ship positions from %s", live_credit());
+        if (menu_credit < 0)
+        {
+            menu_credit = XPLMAppendMenuItem(menu, buffer, NULL, 0);
+            XPLMEnableMenuItem(menu, menu_credit, 0);
+        }
+        else if (strcmp(buffer, credit))
+        {
+            XPLMSetMenuItemName(menu, menu_credit, buffer, 0);
+        }
+        strcpy(credit, buffer);
+    }
+}
+
+
+/* One-time setup. Deferred until the sim is running so that the scenery library has been scanned. */
+static int init(void)
+{
+    if (!models_init(syspath, relpath)) { return 0; }
+    draw_init(relpath);
+
+    ref_renopt = XPLMFindDataRef("sim/private/controls/reno/draw_objs_06");
+    readrenopt();
+    enablelive(readprefs());
+    return -1;
+}
+
+
+/* XPLMCreateFlightLoop callback */
+static float flightloop(float inElapsedSinceLastCall, float inElapsedTimeSinceLastFlightLoop, int inCounter, void *inRefcon)
+{
+    static int done_init=0;
+    static float next_menu=0;
     active_route_t *a;
-    int is_night;
-    float now;
-    float view_x, view_z;
-    int render_pass;
+    dloc_t plane;
+    float view_x, view_z, now;
+    live_state_t live;
 #ifdef DO_ACTIVE_LIST
 # if IBM
     __int64 t1, t2;
@@ -449,150 +593,185 @@ static int drawships(XPLMDrawingPhase inPhase, int inIsBefore, void *inRefcon)
 # endif
 #endif
 
-    assert((inPhase==xplm_Phase_Objects) && inIsBefore);
-
-    /* We're potentially called multiple times per frame:
-     * reflections ("sim/graphics/view/world_render_type" == 1), multiple shadows (== 3) and finally normal (== 0).
-     * So skip calculations if we've already run the calculations for this frame. */
-    if ((now = XPLMGetDataf(ref_monotonic)) != last_frame)
+    if (!done_init)
     {
-        drawupdate();
-        last_frame = now;
-#ifdef DO_ACTIVE_LIST
-        drawtime = 0;
-#endif
+        if (!init())
+        {
+            XPLMSetMenuItemName(menu, menu_status, "Can't start - see Log.txt", 0);
+            return 0;		/* Reason is in Log.txt. Don't call again. */
+        }
+        done_init = 1;
     }
 
-    render_pass = XPLMGetDatai(ref_rentype);
-    is_night = (int) (XPLMGetDataf(ref_night) + 0.67f);
     view_x=XPLMGetDataf(ref_view_x);
     view_z=XPLMGetDataf(ref_view_z);
 
-    if (render_pass == 1)		/* reflections */
+    plane.lat = XPLMGetDatad(ref_plane_lat);
+    plane.lon = XPLMGetDatad(ref_plane_lon);
+    live = live_update(plane, view_x, view_z, active_max);
+    if (live == live_ok || live == live_waiting)
     {
-        for (a=active_routes; a; a=a->next)
-            if (*a->object_ref && inreflectrange(a->drawinfo.x - view_x, a->drawinfo.z - view_z))
-                XPLMDrawObjects(*a->object_ref, 1, &(a->drawinfo), is_night, 1);
-        do_wakes = 1;			/* Do wakes on base pass if reflections enabled */
+        /* Live ships replace those on ferry routes */
+        while (active_n) { retire(active_n-1); }
+        need_recalc = 1;	/* For when we next need ferry routes */
     }
-    else				/* shadows or base */
+    else
     {
-        for (a=active_routes; a; a=a->next)
-            if (*a->object_ref && indrawrange(a->drawinfo.x - view_x, a->drawinfo.z - view_z))
-                XPLMDrawObjects(*a->object_ref, 1, &(a->drawinfo), is_night, 1);
+        updateships();
+    }
 
-        /* Wakes. Drawn after drawing the ships, so that the ships' hulls are visible through alpha.
-         * Batched together to reduce texture swaps. */
-        if (render_pass == 0 && do_wakes)	/* Only draw wakes in base pass */
-        {
-            do_wakes = 0;
-            // XPLMSetGraphicsState(1, 1, 1,   1, 1,   0, 0);	/* No depth test/write  - doesn't work with XPLMDrawObjects */
-            glEnable(GL_POLYGON_OFFSET_FILL);			/* Do this instead - Yuk! */
-            glPolygonOffset(-2,-2);
+    now=XPLMGetDataf(ref_monotonic);
+    if (now >= next_menu)
+    {
+        next_menu = now+1;
+        updatemenu();
+    }
 
-            for (a=active_routes; a; a=a->next)
-                if ((a->ship->speed >= WAKE_MINSPEED) &&	/* Only draw wakes for ships going at speed */
-                    (a->last_node+a->direction >= 0) && (a->last_node+a->direction < a->route->pathlen) &&	/* and not lingering */
-                    inwakerange(a->drawinfo.x - view_x, a->drawinfo.z - view_z))				/* and closeish */
-                {
-                    XPLMDrawObjects(a->ship->semilen >= WAKE_BIG ? wake_big_ref : (a->ship->semilen >= WAKE_MED ? wake_med_ref : wake_sml_ref), 1, &(a->drawinfo), 0, 1);
-                }
-            glDisable(GL_POLYGON_OFFSET_FILL);
-        }
+    for (a=active_routes; a; a=a->next)
+    {
+        int moving = (a->last_node+a->direction >= 0) && (a->last_node+a->direction < a->route->pathlen);	/* not lingering */
+        ship_draw(&a->drawn, a->ship->semilen, moving, moving && a->ship->speed >= WAKE_MINSPEED, view_x, view_z);
     }
 
 #ifdef DO_ACTIVE_LIST
 # if IBM
     QueryPerformanceCounter((LARGE_INTEGER *) &t2);	/* stop */
-    drawtime += ((t2 - t1) * 1000000) / ticks_per_sec;
+    drawtime = ((t2 - t1) * 1000000) / ticks_per_sec;
 # else
     gettimeofday(&t2, NULL);		/* stop */
-    drawtime += (t2.tv_sec-t1.tv_sec) * 1000000 + t2.tv_usec - t1.tv_usec;
+    drawtime = (t2.tv_sec-t1.tv_sec) * 1000000 + t2.tv_usec - t1.tv_usec;
 # endif
     if (drawtime>drawmax) { drawmax=drawtime; }
-    if (!render_pass) { last_frame = 0; }	/* In DEBUG recalculate while paused for easier debugging / profiling */
 #endif
-    return 1;
+    return -1;	/* Every frame */
 }
 
 
 #ifdef DO_LOCAL_MAP
-/* Work out screen locations in local map */
-static int drawmap3d(XPLMDrawingPhase inPhase, int inIsBefore, void *inRefcon)
+/* Ships are arrowheads pointing along their heading */
+static void drawarrow(XPLMMapProjectionID projection, dloc_t loc, float heading, float size)
 {
-    route_list_t *route_list;
-    int i, j;
+    float x, y, hdg, s, c;
 
-    if (!do_local_map) { return 1; }
-
-    if (active_n)
-    {
-        GLdouble model[16], proj[16], winX, winY, winZ;
-        GLint view[4];
-        active_route_t *a;
-
-        /* This is slow, but it's only the local map */
-        glGetDoublev(GL_MODELVIEW_MATRIX, model);
-        glGetDoublev(GL_PROJECTION_MATRIX, proj);
-        glGetIntegerv(GL_VIEWPORT, view);
-
-        a=active_routes;
-        while (a!=NULL)
-        {
-            gluProject(a->drawinfo.x, a->drawinfo.y, a->drawinfo.z, model, proj, view, &winX, &winY, &winZ);
-            a->mapx=winX;
-            a->mapy=winY;
-            a=a->next;
-        }
-    }
-
-    XPLMSetGraphicsState(0, 0, 0,   0, 0,   0, 0);
-    glColor3f(0,0,0.25);
-    for (i=current_tile.south-TILE_RANGE; i<=current_tile.south+TILE_RANGE; i++)
-        for (j=current_tile.west-TILE_RANGE; j<=current_tile.west+TILE_RANGE; j++)
-        {
-            route_list=getroutesbytile(i,j);
-            while (route_list)
-            {
-                route_t *route=route_list->route;
-                int k;
-
-                glBegin(GL_LINE_STRIP);
-                for (k=0; k<route->pathlen; k++)
-                {
-                    double x, y, z;
-                    XPLMWorldToLocal(route->path[k].lat, route->path[k].lon, 0.0, &x, &y, &z);
-                    glVertex3f(x,y,z);
-                }
-                glEnd();
-                route_list=route_list->next;
-            }
-        }
-
-    return 1;
+    XPLMMapProject(projection, loc.lat, loc.lon, &x, &y);
+    hdg = (heading + XPLMMapGetNorthHeading(projection, x, y)) * (float) (M_PI/180);
+    s = sinf(hdg) * size;
+    c = cosf(hdg) * size;
+    glVertex2f(x + s,          y + c);
+    glVertex2f(x - s + c*0.6f, y - c - s*0.6f);
+    glVertex2f(x - s - c*0.6f, y - c + s*0.6f);
 }
 
 
-/* Draw ship icons in local map */
-static int drawmap2d(XPLMDrawingPhase inPhase, int inIsBefore, void *inRefcon)
+/* Draw routes and ships in X-Plane's map */
+static void drawmap(XPLMMapLayerID inLayer, const float *inMapBoundsLeftTopRightBottom, float zoomRatio, float mapUnitsPerUserInterfaceUnit, XPLMMapStyle mapStyle, XPLMMapProjectionID projection, void *inRefcon)
 {
-    int width, height;
+    const float size = MAP_ICON_SIZE * mapUnitsPerUserInterfaceUnit;
+    const live_ship_t *live;
     active_route_t *a;
-    float color[] = { 0, 0, 0.25 };
+    route_list_t *route_list;
+    int i, j, live_n;
 
-    if (!do_local_map) { return 1; }
+    live = live_ships(&live_n);
 
-    XPGetElementDefaultDimensions(xpElement_CustomObject, &width, &height, NULL);
+    XPLMSetGraphicsState(0, 0, 0,   0, 0,   0, 0);
+    glColor3f(0,0,0.25);
+    if (!live_n)	/* Live ships don't follow our routes */
+        for (i=current_tile.south-TILE_RANGE; i<=current_tile.south+TILE_RANGE; i++)
+            for (j=current_tile.west-TILE_RANGE; j<=current_tile.west+TILE_RANGE; j++)
+                for (route_list=getroutesbytile(i,j); route_list; route_list=route_list->next)
+                {
+                    route_t *route=route_list->route;
+                    int k;
 
-    a=active_routes;
-    while (a!=NULL)
+                    glBegin(GL_LINE_STRIP);
+                    for (k=0; k<route->pathlen; k++)
+                    {
+                        float x, y;
+                        XPLMMapProject(projection, route->path[k].lat, route->path[k].lon, &x, &y);
+                        glVertex2f(x,y);
+                    }
+                    glEnd();
+                }
+
+    glBegin(GL_TRIANGLES);
+    for (a=active_routes; a; a=a->next) { drawarrow(projection, a->loc, a->drawn.drawinfo.heading, size); }
+    for (i=0; i<live_n; i++)
     {
-        XPLMDrawString(color, a->mapx+6, a->mapy-3, a->route->name, NULL, xplmFont_Proportional);
-        XPDrawElement(a->mapx-width/2, a->mapy-height+height/2, a->mapx+width-width/2, a->mapy+height/2, xpElement_CustomObject, 0);
-        a=a->next;
+        dloc_t loc;
+        float heading;
+        live_locate(live+i, &loc, &heading);
+        drawarrow(projection, loc, heading, live_moving(live+i) ? size : size/2);
     }
-    
-    return 1;
+    glEnd();
+}
+
+
+/* Label ships in X-Plane's map */
+static void labelmap(XPLMMapLayerID inLayer, const float *inMapBoundsLeftTopRightBottom, float zoomRatio, float mapUnitsPerUserInterfaceUnit, XPLMMapStyle mapStyle, XPLMMapProjectionID projection, void *inRefcon)
+{
+    const float offset = 2 * MAP_ICON_SIZE * mapUnitsPerUserInterfaceUnit;
+    const live_ship_t *live;
+    active_route_t *a;
+    int i, live_n;
+    float x = (inMapBoundsLeftTopRightBottom[0] + inMapBoundsLeftTopRightBottom[2]) / 2;
+    float y = (inMapBoundsLeftTopRightBottom[1] + inMapBoundsLeftTopRightBottom[3]) / 2;
+    float metre = XPLMMapScaleMeter(projection, x, y);
+
+    live = live_ships(&live_n);
+    if (live_n)
+        XPLMDrawMapLabel(inLayer, live_credit(), x, inMapBoundsLeftTopRightBottom[3] + offset, xplm_MapOrientation_UI, 0);
+
+    if (mapUnitsPerUserInterfaceUnit > MAP_LABEL_SCALE * metre) { return; }	/* Would be an unreadable jumble */
+
+    for (a=active_routes; a; a=a->next)
+    {
+        XPLMMapProject(projection, a->loc.lat, a->loc.lon, &x, &y);
+        XPLMDrawMapLabel(inLayer, a->route->name, x, y - offset, xplm_MapOrientation_UI, 0);
+    }
+    for (i=0; i<live_n; i++)
+    {
+        const ais_t *ais = &live[i].ais;
+        char label[64];
+        dloc_t loc;
+        float heading;
+
+        if (!*ais->name) { continue; }
+        live_locate(live+i, &loc, &heading);
+        XPLMMapProject(projection, loc.lat, loc.lon, &x, &y);
+        if (x < inMapBoundsLeftTopRightBottom[0] || x > inMapBoundsLeftTopRightBottom[2] ||
+            y > inMapBoundsLeftTopRightBottom[1] || y < inMapBoundsLeftTopRightBottom[3]) { continue; }
+        if (live_moving(live+i))
+            snprintf(label, sizeof(label), "%s %.0f kt", ais->name, ais->speed * (3600.0/1852));
+        else
+            snprintf(label, sizeof(label), "%s", ais->name);
+        XPLMDrawMapLabel(inLayer, label, x, y - offset, xplm_MapOrientation_UI, 0);
+    }
+}
+
+
+static void mapdeleted(XPLMMapLayerID inLayer, void *inRefcon)
+{
+    if (inLayer == map_layer) { map_layer = NULL; }
+}
+
+
+/* Add our layer to X-Plane's map */
+static void mapcreated(const char *mapIdentifier, void *inRefcon)
+{
+    XPLMCreateMapLayer_t params = { 0 };
+
+    if (map_layer || strcmp(mapIdentifier, XPLM_MAP_USER_INTERFACE)) { return; }
+
+    params.structSize = sizeof(params);
+    params.mapToCreateLayerIn = XPLM_MAP_USER_INTERFACE;
+    params.layerType = xplm_MapLayer_Markings;
+    params.willBeDeletedCallback = mapdeleted;
+    params.drawCallback = drawmap;
+    params.labelCallback = labelmap;
+    params.showUiToggle = 1;
+    params.layerName = "Sea Traffic";
+    map_layer = XPLMCreateMapLayer(&params);
 }
 #endif	/* DO_LOCAL_MAP */
 
@@ -606,8 +785,6 @@ static void drawdebug(XPLMWindowID inWindowID, void *inRefcon)
     float width, width1;
     float color[] = { 1.0, 1.0, 1.0 };	/* RGB White */
     float now=XPLMGetDataf(ref_monotonic);
-    float view_x=XPLMGetDataf(ref_view_x);
-    float view_z=XPLMGetDataf(ref_view_z);
 
     active_route_t *a=active_routes;
 
@@ -640,7 +817,7 @@ static void drawdebug(XPLMWindowID inWindowID, void *inRefcon)
         XPLMDrawString(color, left + 5, top - 30, buf, 0, xplmFont_Basic);
         sprintf(buf, "Now:  %11.7f,%12.7f %7.1f", a->loc.lat, a->loc.lon, a->altmsl);
         XPLMDrawString(color, left + 5, top - 40, buf, 0, xplmFont_Basic);
-        sprintf(buf, "Draw: %10.3f,%10.3f,%10.3f %6.1f\xC2\xB0 %s", a->drawinfo.x, a->drawinfo.y, a->drawinfo.z, a->drawinfo.heading, indrawrange(a->drawinfo.x - view_x, a->drawinfo.z - view_z) ? "" : "*");
+        sprintf(buf, "Draw: %10.3f,%10.3f,%10.3f %6.1f\xC2\xB0 %s", a->drawn.drawinfo.x, a->drawn.drawinfo.y, a->drawn.drawinfo.z, a->drawn.drawinfo.heading, a->drawn.instances[0] ? "" : "*");
         XPLMDrawString(color, left + 5, top - 50, buf, 0, xplmFont_Basic);
         top-=60;
         a=a->next;
@@ -648,30 +825,6 @@ static void drawdebug(XPLMWindowID inWindowID, void *inRefcon)
     right=20+(int)width;	/* For next time */
 }
 #endif	/* DO_ACTIVE_LIST */
-
-
-static void menuhandler(void *inMenuRef, void *inItemRef)
-{
-    switch ((intptr_t) inItemRef)
-    {
-#ifdef DO_LOCAL_MAP
-    case menu_idx_local_map:
-        do_local_map=!do_local_map;
-        XPLMCheckMenuItem(my_menu_id, menu_idx_local_map, do_local_map ? xplm_Menu_Checked : xplm_Menu_Unchecked);
-        if (do_local_map)
-        {
-            XPLMRegisterDrawCallback(drawmap3d, xplm_Phase_LocalMap3D, 0, NULL);
-            XPLMRegisterDrawCallback(drawmap2d, xplm_Phase_LocalMap2D, 0, NULL);
-        }
-        else
-        {
-            XPLMUnregisterDrawCallback(drawmap3d, xplm_Phase_LocalMap3D, 0, NULL);
-            XPLMUnregisterDrawCallback(drawmap2d, xplm_Phase_LocalMap2D, 0, NULL);
-        }
-        break;
-#endif
-    }
-}
 
 
 #ifdef DEBUG
@@ -691,37 +844,14 @@ static int failinit(char *outDescription)
 }
 
 
-/* Convert path to posix style in-place */
-static void posixify(char *path)
-{
-#if APL
-    if (*path!='/')
-    {
-        /* X-Plane 9 - screw around with HFS paths FFS */
-        int isfolder = (path[strlen(path)-1]==':');
-        CFStringRef hfspath = CFStringCreateWithCString(NULL, path, kCFStringEncodingMacRoman);
-        CFURLRef url = CFURLCreateWithFileSystemPath(NULL, hfspath, kCFURLHFSPathStyle, 0);
-        CFStringRef posixpath = CFURLCopyFileSystemPath(url, kCFURLPOSIXPathStyle);
-        CFStringGetCString(posixpath, path, PATH_MAX, kCFStringEncodingUTF8);
-        CFRelease(hfspath);
-        CFRelease(url);
-        CFRelease(posixpath);
-        if (isfolder && path[strlen(path)-1]!='/') { strcat(path, "/"); }	/* converting from HFS loses trailing separator */
-    }
-#elif IBM
-    char *c;
-    for (c=path; *c; c++) if (*c=='\\') *c='/';
-#endif
-}
-
-
 /**********************************************************************
  Plugin entry points
  **********************************************************************/
 
 PLUGIN_API int XPluginStart(char *outName, char *outSignature, char *outDescription)
 {
-    char buffer[PATH_MAX], *c;
+    XPLMCreateFlightLoop_t flight_loop_params = { sizeof(XPLMCreateFlightLoop_t), xplm_FlightLoop_Phase_BeforeFlightModel, flightloop, NULL };
+    size_t len;
 
     sprintf(outName, "SeaTraffic v%.2f", VERSION);
     strcpy(outSignature, "Marginal.SeaTraffic");
@@ -735,28 +865,17 @@ PLUGIN_API int XPluginStart(char *outName, char *outSignature, char *outDescript
     XPLMEnableFeature("XPLM_USE_NATIVE_PATHS", 1);	/* X-Plane 10+ */
     XPLMGetPluginInfo(XPLMGetMyID(), NULL, mypath, NULL, NULL);
     posixify(mypath);
-    if (!(c=strrchr(mypath, '/')))
+    /* Plugin lives in <my folder>/<platform>/ */
+    if (!parentdir(mypath) || !parentdir(mypath))
     {
         strcpy(outDescription, "Can't find my plugin");
         return failinit(outDescription);
     }
-    *(c+1)='\0';
-    if (!strcmp(c-3, "/32/") || !strcmp(c-3, "/64/")) { *(c-2)='\0'; }	/* plugins one level down on some builds, so go up */
 
-    XPLMGetSystemPath(buffer);
-    posixify(buffer);
-    assert (!(strncmp(mypath, buffer, strlen(buffer))));
-    relpath=mypath+strlen(buffer);			/* resource path, relative to X-Plane system folder */
-
-    strcpy(buffer, relpath);
-    strcat(buffer, "wake_big.obj");
-    if (!(wake_big_ref=loadobject(buffer))) { return 0; }
-    strcpy(buffer, relpath);
-    strcat(buffer, "wake_med.obj");
-    if (!(wake_med_ref=loadobject(buffer))) { return 0; }
-    strcpy(buffer, relpath);
-    strcat(buffer, "wake_sml.obj");
-    if (!(wake_sml_ref=loadobject(buffer))) { return 0; }
+    XPLMGetSystemPath(syspath);
+    posixify(syspath);
+    len = strlen(syspath);
+    relpath = strncmp(mypath, syspath, len) ? mypath : mypath+len;	/* resource path, relative to X-Plane system folder */
 
     if (!readroutes(mypath, outDescription)) { return failinit(outDescription); }	/* read routes.txt */
 
@@ -766,10 +885,8 @@ PLUGIN_API int XPluginStart(char *outName, char *outSignature, char *outDescript
     ref_view_h   =XPLMFindDataRef("sim/graphics/view/view_heading");
     ref_plane_lat=XPLMFindDataRef("sim/flightmodel/position/latitude");
     ref_plane_lon=XPLMFindDataRef("sim/flightmodel/position/longitude");
-    ref_night    =XPLMFindDataRef("sim/graphics/scenery/percent_lights_on");
-    ref_rentype  =XPLMFindDataRef("sim/graphics/view/world_render_type");
     ref_monotonic=XPLMFindDataRef("sim/time/total_running_time_sec");
-    if (!(ref_view_x && ref_view_y && ref_view_z && ref_view_h && ref_plane_lat && ref_plane_lon && ref_night && ref_rentype && ref_monotonic))
+    if (!(ref_view_x && ref_view_y && ref_view_z && ref_view_h && ref_plane_lat && ref_plane_lon && ref_monotonic))
     {
         strcpy(outDescription, "Can't access X-Plane datarefs!");
         return failinit(outDescription);
@@ -784,64 +901,49 @@ PLUGIN_API int XPluginStart(char *outName, char *outSignature, char *outDescript
 # endif
 #endif
 
+#ifdef DO_LOCAL_MAP
+    if (XPLMMapExists(XPLM_MAP_USER_INTERFACE)) { mapcreated(XPLM_MAP_USER_INTERFACE, NULL); }
+    XPLMRegisterMapCreationHook(mapcreated, NULL);
+#endif
+
+    createmenu();
+    flight_loop = XPLMCreateFlightLoop(&flight_loop_params);
+
     return 1;
 }
 
 PLUGIN_API void XPluginStop(void)
 {
+    XPLMDestroyFlightLoop(flight_loop);
+    live_enable(0);
+    net_cancel();		/* Waits for any download to stop */
+    XPLMDestroyMenu(menu);
+    while (active_n) { retire(0); }
+#ifdef DO_LOCAL_MAP
+    if (map_layer) { XPLMDestroyMapLayer(map_layer); }
+#endif
 #ifdef DO_ACTIVE_LIST
     if (windowId) { XPLMDestroyWindow(windowId); }
 #endif
 }
 
-PLUGIN_API void XPluginEnable(void)
+PLUGIN_API int XPluginEnable(void)
 {
+    XPLMScheduleFlightLoop(flight_loop, -1, 1);
+    return 1;
 }
 
 PLUGIN_API void XPluginDisable(void)
 {
+    active_route_t *a;
+
+    XPLMScheduleFlightLoop(flight_loop, 0, 1);
+    live_hide();
+    for (a=active_routes; a; a=a->next) { ship_hide(&a->drawn); }	/* They'll be shown again if we're re-enabled */
 }
 
-PLUGIN_API void XPluginReceiveMessage(XPLMPluginID inFrom, long inMessage, void *inParam)
+PLUGIN_API void XPluginReceiveMessage(XPLMPluginID inFrom, int inMessage, void *inParam)
 {
-    if (!done_init)
-    {
-        int my_menu_index;
-        done_init = 1;
-
-        /* Load default ship .objs. Deferred to here so scenery library has been scanned */
-        if (!models_init(relpath))
-            return;	/* Exit before setting up menus & callbacks */
-
-        /* Finish setup */
-        ref_renopt = XPLMFindDataRef("sim/private/controls/reno/draw_objs_06");	/* v10+ */
-        XPLMEnableFeature("XPLM_WANTS_REFLECTIONS", 1);
-        XPLMRegisterDrawCallback(drawships, xplm_Phase_Objects, 1, NULL);		/* Before other 3D objects */
-
-        my_menu_index = XPLMAppendMenuItem(XPLMFindPluginsMenu(), "SeaTraffic", NULL, 1);
-        my_menu_id = XPLMCreateMenu("SeaTraffic", XPLMFindPluginsMenu(), my_menu_index, menuhandler, NULL);
-        /* Menu items must be added in order of menu_idx enum */
-#ifdef DO_LOCAL_MAP
-        /* Setup local map */
-        XPLMAppendMenuItem(my_menu_id, "Draw routes in Local Map", (void*) menu_idx_local_map, 0);
-        XPLMCheckMenuItem(my_menu_id, menu_idx_local_map, do_local_map ? xplm_Menu_Checked : xplm_Menu_Unchecked);
-        if (do_local_map)
-        {
-            XPLMRegisterDrawCallback(drawmap3d, xplm_Phase_LocalMap3D, 0, NULL);
-            XPLMRegisterDrawCallback(drawmap2d, xplm_Phase_LocalMap2D, 0, NULL);
-        }
-#endif
-        need_recalc = 1;
-    }
-
-    if (ref_renopt)		/* change to rendering options causes SCENERY_LOADED */
-    {
-        int new_active_max = XPLMGetDatai(ref_renopt) * RENDERING_SCALE;
-        if (new_active_max > ACTIVE_MAX) { new_active_max = ACTIVE_MAX; }
-        if (active_max != new_active_max)
-        {
-            active_max = new_active_max;
-            need_recalc = 1;
-        }
-    }
+    if (inFrom == XPLM_PLUGIN_XPLANE && inMessage == XPLM_MSG_SCENERY_LOADED)
+        readrenopt();		/* change to rendering options causes SCENERY_LOADED */
 }

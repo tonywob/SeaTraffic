@@ -2,8 +2,9 @@ I
 800
 OBJ
 
-TEXTURE		wake.dds
-TEXTURE_LIT	wake_LIT.dds
+TEXTURE		wake_foam.dds
+GLOBAL_no_blend	0.5
+GLOBAL_no_shadow
 POINT_COUNTS	12 0 0 18
 
 VT	  18.0000    0.1000  120.0000	 0.000  1.000 -0.000	0.0    0.0156
@@ -33,3 +34,4 @@ IDX	11
 TRIS	0 18
 
 # Built with Blender 2.49. Exported with XPlane2Blender 3.11.
+# Modified 22 December 2026 by Tony Wroblewski: foam texture for X-Plane 12.

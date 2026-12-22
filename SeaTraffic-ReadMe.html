@@ -30,10 +30,10 @@ h5 { font-family: Arial,Helvetica,sans-serif; }
 <h2>SeaTraffic plugin for X-Plane<small><sup>&reg;</sup></small></h2>
 
 <h3>Overview</h3>
-<p>This X-Plane plugin displays ships moving along real-life routes.</p>
+<p>This X-Plane plugin displays live ships at their real-life locations, or ferries moving along real-life routes.</p>
 
 <h3>Requirements</h3>
-<p>This plugin can be used with X-Plane 9 or later. It relies on the <a target="_blank" href="http://www.opensceneryx.com/">OpenSceneryX</a> Object Library for some of its ship models.</p>
+<p>This plugin can be used with X-Plane 11.50 or later, including X-Plane 12. It relies on the <a target="_blank" href="http://www.opensceneryx.com/">OpenSceneryX</a> Object Library for some of its ship models. In X-Plane 12 it also uses X-Plane&rsquo;s own cargo ships, tankers, yachts and sailing boats.</p>
 
 <h3>Installation</h3>
 <ul>
@@ -56,20 +56,18 @@ h5 { font-family: Arial,Helvetica,sans-serif; }
 </ul>
 
 <h3>Options</h3>
-<p>If the plugin is installed correctly, you will see a <samp>SeaTraffic</samp> entry in X-Plane&rsquo;s <samp>Plugins</samp> menu. This offers one option:</p>
-<dl style="margin-left: 40px;">
-  <dt><samp>Draw routes in Local Map</samp></dt>
-  <dd>Controls whether routes and current ship positions are shown in X-Plane&rsquo;s <samp>Location&nbsp;&rarr; Local&nbsp;Map</samp>.</dd>
-</dl>
-<p>The plugin obeys the following settings in X-Plane&rsquo;s <samp>Settings&nbsp;&rarr; Rendering&nbsp;Options</samp>:</p>
-<dl style="margin-left: 40px;">
-  <dt><samp>number of objects</samp></dt>
-  <dd>Controls the maximum number of ships.</dd>
-  <dt><samp>shadow detail</samp> <small>(X-Plane 10 or later)</small></dt>
-  <dd>Ships are shown with shadows when this is set to &ldquo;global&nbsp;(low)&rdquo; or above.</dd>
-  <dt><samp>water reflection detail</samp></dt>
-  <dd>Ships are shown with reflections and wakes when this is set to &ldquo;medium&rdquo; or above.</dd>
-</dl>
+<p>If the plugin is installed correctly, you will see a <samp>Sea Traffic</samp> layer in X-Plane&rsquo;s map. This controls whether routes and current ship positions are shown in the map.</p>
+<p>The world objects setting in X-Plane&rsquo;s graphics settings controls the maximum number of ships.</p>
+
+<h4>Live ships</h4>
+<p>The plugin shows ships where they really are right now, using the positions that ships broadcast over the <a target="_blank" href="https://en.wikipedia.org/wiki/Automatic_identification_system">Automatic Identification System</a>. Use <samp>Show live ships</samp> in X-Plane&rsquo;s <samp>Plugins</samp> &rarr; <samp>Sea Traffic</samp> menu to turn this on or off. The menu also tells you whether you&rsquo;re currently seeing live ships.</p>
+<ul>
+  <li>You will see ferries on their usual routes instead if you&rsquo;re not connected to the internet, or if there aren&rsquo;t any live ships in the area. Coverage is good around most busy coasts, but poor in mid-ocean and in some parts of the world.</li>
+  <li>Positions are typically a minute or more old, and the plugin estimates where the ship has got to since. The models are the closest match for each ship&rsquo;s type and length, not the actual ship. Live ships must not be used for navigation.</li>
+  <li>X-Plane also has imaginary ships of its own. You may want to turn those off in X-Plane&rsquo;s graphics settings.</li>
+  <li>Some scenery packages include ships that are permanently moored in port. The plugin can&rsquo;t detect these, so you may see a live ship overlapping one.</li>
+  <li>When live ships are turned on, the plugin sends the approximate area around your aircraft in the simulator to <a target="_blank" href="https://openwaters.io/ais/">Open Waters</a> about once a minute. Nothing is sent when live ships are turned off.</li>
+</ul>
 <hr>
 
 <h3>Adding / modifying routes</h3>
@@ -93,7 +91,7 @@ h5 { font-family: Arial,Helvetica,sans-serif; }
 <p>This plugin doesn&rsquo;t read ferry routes directly from the OpenStreetMap servers (that would be too slow). Instead, it contains a pre-computed database of routes. In order to visualise your new or modified ferry route(s) in X-Plane you can either:</p>
 <ul>
   <li>wait for the <a href="mailto:x-plane@marginal.org.uk">author</a> to release a new version of the plugin, or</li>
-  <li>wait about an hour for your edits to appear on the OpenStreetMap servers, then re-generate the plugin&rsquo;s database by running the script <code>X-Plane/Resources/plugins/SeaTraffic/buildroutes.py</code> <small>(Windows users must install <a target="_blank" href="https://www.python.org/downloads/windows/">Python 2.7</a> in order to run this script)</small>.</li>
+  <li>wait about an hour for your edits to appear on the OpenStreetMap servers, then re-generate the plugin&rsquo;s database by running the script <code>X-Plane/Resources/plugins/SeaTraffic/buildroutes.py</code> <small>(requires <a target="_blank" href="https://www.python.org/downloads/">Python 3</a>)</small>.</li>
 </ul>
 
 <hr>
@@ -109,13 +107,22 @@ h5 { font-family: Arial,Helvetica,sans-serif; }
   <dt><tt>marginal/seatraffic/veh/med.obj</tt></dt>
   <dt><tt>marginal/seatraffic/veh/big.obj</tt></dt>
 </dl>
+<p>The following are only used for live ships:</p>
+<dl style="margin-left: 40px;">
+  <dt><tt>marginal/seatraffic/leisure.obj</tt></dt>
+  <dt><tt>marginal/seatraffic/sail.obj</tt></dt>
+  <dt><tt>marginal/seatraffic/work.obj</tt> <small>(fishing boats, tugs, pilot boats, etc)</small></dt>
+  <dt><tt>marginal/seatraffic/cargo.obj</tt></dt>
+  <dt><tt>marginal/seatraffic/tanker.obj</tt></dt>
+</dl>
+<p>If you <tt>EXPORT</tt> multiple objects of different sizes under the same &lsaquo;virtual path&rsaquo; then live ships will use those that are closest to their real length.</p>
 <p>You <i>must</i> use the <tt>REGION</tt> statement in your <samp>library.txt</samp> file to restrict the use of your ship models to your geographical area of interest. Ships starting their journey within your region will use your model(s), but any ships arriving from outside of your region will still use the default models.</p>
 <p>You must restart X-Plane to see the effect of changes to your <samp>library.txt</samp> file - X-Plane only looks for and reads scenery libraries once at startup.</p>
 <p>Refer to this <a target="_blank" href="http://marginal.org.uk/x-planescenery/tutorials.html#seatraffic">example scenery package</a> for a worked example.</p>
 
 <h4>Troubleshooting</h4>
 <dl>
-  <dt>There is no <samp>SeaTraffic</samp> entry in X-Plane&rsquo;s <samp>Plugins</samp> menu, and I don't see any ships at all:</dt>
+  <dt>I don't see any ships at all:</dt>
   <dd>Open the file <samp>Log.txt</samp> in the X-Plane folder and search for a message <tt>SeaTraffic: Missing REGION statement for customization of ship &lsaquo;virtual path&rsaquo;</tt>.<br>
     If you see this message then you haven't correctly used a <tt>REGION</tt> for your ship model(s) in your <samp>library.txt</samp> file.</dd>
   <dt>&nbsp;</dt>
@@ -131,17 +138,19 @@ h5 { font-family: Arial,Helvetica,sans-serif; }
 
 <h3>Acknowledgements</h3>
 <p>&ldquo;X-Plane&rdquo; is a registered trademark of <a href="http://www.x-plane.com/">Laminar Research</a>.</p>
+<p>SeaTraffic was created by Jonathan Harris. Tony Wroblewski modified it on 22 December 2026: updated for X-Plane 12, added live ships and X-Plane&rsquo;s own ship models, and refreshed the ferry routes and wakes.</p>
 <p>Medium vehicle ferry courtesy of Roy Leonard.</p>
 
 <h3>License</h3>
 <p>This kit is licensed under the GNU <a rel="license" target="_blank" href="http://www.gnu.org/licenses/lgpl-2.1-standalone.html">LGPL v2.1</a> license.<br>
-It uses map data &copy; <a href="http://www.openstreetmap.org/">OpenStreetMap</a> contributors, licensed under the <a href="http://opendatacommons.org/licenses/odbl/">Open Data Commons Open Database License</a> (ODbL).</p>
+It uses map data &copy; <a href="http://www.openstreetmap.org/">OpenStreetMap</a> contributors, licensed under the <a href="http://opendatacommons.org/licenses/odbl/">Open Data Commons Open Database License</a> (ODbL).<br>
+Live ship positions are from <a href="https://openwaters.io/ais/">Open Waters AIS</a>, <a href="https://www.aishub.net">AISHub</a> and the other sources listed in the plugin&rsquo;s menu. They are free for <a href="https://openwaters.io/terms/">non-commercial use</a> only.</p>
 
 <hr>
 <table style="width: 100%;" border="0" cellspacing="0" cellpadding="2">
   <tbody>
     <tr>
-      <td class="banner">Version 1.31 &copy; 2012-2015 <a href="mailto:x-plane@marginal.org.uk">Jonathan Harris</a>
+      <td class="banner">Version 1.31 &copy; 2012-2015 <a href="mailto:x-plane@marginal.org.uk">Jonathan Harris</a>, &copy; 2026 Tony Wroblewski
         <a rel="license" target="_blank" href="http://www.gnu.org/licenses/lgpl-2.1-standalone.html"><img style="border: 0px solid ; width: 88px; height: 62px; vertical-align: middle;" alt="LGPLv2.1 License" src="http://i.creativecommons.org/l/LGPL/2.1/88x62.png"></a></td>
       <td class="banner" style="text-align: right">
         <a href="http://www.openstreetmap.org/"><img src="SeaTraffic/Osm_linkage.png" style="border: none;" /></a>

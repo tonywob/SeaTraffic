@@ -2,6 +2,9 @@
  * SeaTraffic
  *
  * (c) Jonathan Harris 2012
+ * (c) Tony Wroblewski 2026
+ *
+ * Modified 22 December 2026 by Tony Wroblewski: reads routes.txt correctly whatever the computer's region settings.
  *
  */
 
@@ -12,6 +15,24 @@ static route_list_t *routes[180][360];	/* array of link lists of routes by tile 
 
 /* prototypes */
 static int addroutetotile(route_t *route);
+
+
+/* Read a latitude and longitude. Not sscanf since that expects decimal commas if another plugin has set the locale. */
+static int getlocation(const char *c, loc_t *loc)
+{
+    float value[2];
+    int i;
+
+    for (i=0; i<2; i++)
+    {
+        while (isspace((unsigned char) *c)) { c++; }
+        if (!isdigit((unsigned char) c[*c == '-'])) { return 0; }
+        value[i] = (float) getdecimal(&c);
+    }
+    loc->lat = value[0];
+    loc->lon = value[1];
+    return 1;
+}
 
 
 int readroutes(char *mypath, char *err)
@@ -69,7 +90,7 @@ int readroutes(char *mypath, char *err)
                 strcpy(err, "Out of memory");
                 return 0;
             }
-            if (sscanf(c, "%f %f", &(currentroute->path[currentroute->pathlen].lat), &(currentroute->path[currentroute->pathlen].lon)) != 2)
+            if (!getlocation(c, &(currentroute->path[currentroute->pathlen])))
             {
                 sprintf(err, "Invalid location at routes.txt line %d", lineno);
                 return 0;
@@ -142,6 +163,8 @@ static int addroutetotile(route_t *route)
         int south, west;
         south=(int)floor(route->path[i].lat);
         west=(int)floor(route->path[i].lon);
+        if (west >= 180) { west -= 360; }		/* Longitude can be exactly 180 */
+        if (south < -90 || south >= 90 || west < -180) { continue; }
         route_list=&routes[south+90][west+180];
 
         if (!*route_list || (*route_list)->route!=route)	/* We add from front so only need to check first route */
@@ -155,6 +178,8 @@ static int addroutetotile(route_t *route)
 
 route_list_t *getroutesbytile(int south, int west)
 {
+    /* Caller looks at adjacent tiles, so may step over the edge of the world */
+    if (south < -90 || south >= 90 || west < -180 || west >= 180) { return NULL; }
     return routes[south+90][west+180];
 }
 
@@ -233,7 +258,7 @@ void route_list_free(route_list_t **route_list)
 active_route_t *active_route_add(active_route_t **active_routes)
 {
     active_route_t *newroute;
-    if (!(newroute=malloc(sizeof(active_route_t)))) { return NULL; }
+    if (!(newroute=calloc(1, sizeof(active_route_t)))) { return NULL; }
     newroute->next=*active_routes;
     *active_routes=newroute;
     return *active_routes;
@@ -292,7 +317,7 @@ int active_route_length(active_route_t *active_routes)
 static int sortactive(const void *a, const void *b)
 {
     const active_route_t *const *ra = a, *const *rb = b;
-    return strcmp((*ra)->object_name, (*rb)->object_name);
+    return strcmp((*ra)->drawn.model->name, (*rb)->drawn.model->name);
 }
 
 

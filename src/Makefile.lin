@@ -1,35 +1,32 @@
 # -*-Makefile-*-
-# Setup for building on Ubuntu x86_64 with multilib support, plus:
-# sudo ln -s mesa/libGL.so.1 /usr/lib/i386-linux-gnu/libGL.so
-# sudo ln -s libGLU.so.1 /usr/lib/i386-linux-gnu/libGLU.so
+# Requires the OpenGL headers and library, e.g. on Ubuntu: sudo apt install libgl-dev
+# Modified 22 December 2026 by Tony Wroblewski: 64 bit build with version 4 of the SDK.
 
 include ../version.mak
 
-XPSDK=../../XPSDK213
+XPSDK=../../XPSDK430
+XPLANE=~/X-Plane\ 12
 
 CC=gcc
 #BUILD=-g -DDEBUG
 #LDFLAGS=
-BUILD=-O3 -s -DNDEBUG
+BUILD=-O3 -DNDEBUG
 LDFLAGS=-Wl,-x
 DEFINES=-DAPL=0 -DIBM=0 -DLIN=1 -DVERSION=$(VERSION)
-INC=-I$(XPSDK)/CHeaders/XPLM -I$(XPSDK)/CHeaders/Widgets
-CFLAGS=-march=core2 -ffast-math -pipe -Wall -Wdouble-promotion -Winline -Wno-missing-braces -static-libgcc -shared -fPIC -fvisibility=hidden -fshort-enums $(BUILD) $(DEFINES) $(INC)
+INC=-I$(XPSDK)/CHeaders/XPLM
+CFLAGS=-m64 -ffast-math -pipe -Wall -Wdouble-promotion -Wno-missing-braces -fPIC -fvisibility=hidden -fshort-enums $(BUILD) $(DEFINES) $(INC)
 
 VPATH=
-SRC=models.c routes.c seatraffic.c
-LIBS=-lGLU -lGL
-TARGETDIR=../$(PROJECT)
+SRC=ais.c draw.c live.c models.c net.c routes.c seatraffic.c
+LIBS=-lGL -lm -ldl -lpthread
+TARGETDIR=../$(PROJECT)/lin_x64
 
 ############################################################################
 
-BUILD_32=$(shell uname)32
-OBJS_32=$(addprefix $(BUILD_32)/, $(addsuffix .o, $(basename $(notdir $(SRC)))))
-TARGET_32=$(TARGETDIR)/lin.xpl
-BUILD_64=$(shell uname)64
-OBJS_64=$(addprefix $(BUILD_64)/, $(addsuffix .o, $(basename $(notdir $(SRC)))))
-TARGET_64=$(TARGETDIR)/64/lin.xpl
-TARGET=$(TARGET_32) $(TARGET_64)
+BUILDDIR=$(shell uname)
+OBJS=$(addprefix $(BUILDDIR)/, $(addsuffix .o, $(basename $(notdir $(SRC)))))
+TARGET=$(TARGETDIR)/$(PROJECT).xpl
+INSTALLDIR=$(XPLANE)/Resources/plugins/$(PROJECT)
 
 RM=rm -f
 CP=cp -p
@@ -37,45 +34,30 @@ MD=mkdir -p
 
 .PHONY: all clean install
 
-all:	$(TARGET_32) $(TARGET_64)
+all:	$(TARGET)
 
-install:	$(TARGET_32) $(TARGET_64)
-	$(MD) /media/jonathan/Desktop/X-Plane\ 9/Resources/plugins/$(PROJECT)
-	$(CP) $(TARGET_32) /media/jonathan/Desktop/X-Plane\ 9/Resources/plugins/$(PROJECT)/
-	$(MD) /media/jonathan/Desktop/X-Plane\ 10/Resources/plugins/$(PROJECT)/
-	$(CP) $(TARGET_32) /media/jonathan/Desktop/X-Plane\ 10/Resources/plugins/$(PROJECT)/
-	$(MD) /media/jonathan/Desktop/X-Plane\ 10/Resources/plugins/$(PROJECT)/64
-	$(CP) $(TARGET_64) /media/jonathan/Desktop/X-Plane\ 10/Resources/plugins/$(PROJECT)/64/
+install:	$(TARGET)
+	$(MD) $(INSTALLDIR)/lin_x64
+	$(CP) $(TARGET) $(INSTALLDIR)/lin_x64/
+	$(CP) ../$(PROJECT)/*.obj ../$(PROJECT)/*.dds ../$(PROJECT)/routes.txt $(INSTALLDIR)/
 
-$(TARGET_32):	$(OBJS_32) | $(TARGETDIR)
-	$(CC) $(CFLAGS) $(LDFLAGS) -m32 -o $@ $+ $(LIBS)
+$(TARGET):	$(OBJS) | $(TARGETDIR)
+	$(CC) $(CFLAGS) -shared -static-libgcc $(LDFLAGS) -o $@ $+ $(LIBS)
 
-$(TARGET_64):	$(OBJS_64) | $(TARGETDIR)/64
-	$(CC) $(CFLAGS) $(LDFLAGS) -m64 -o $@ $+ $(LIBS)
+$(OBJS): | $(BUILDDIR)
 
-$(OBJS_32): | $(BUILD_32)
+$(BUILDDIR):
+	$(MD) $(BUILDDIR)
 
-$(OBJS_64): | $(BUILD_64)
-
-$(BUILD_32):
-	$(MD) $(BUILD_32)
-
-$(BUILD_64):
-	$(MD) $(BUILD_64)
-
-$(BUILD_32)/%.o:	%.c
-	$(CC)  $(CFLAGS) -m32 -c -o $@ $<
-	@$(CC) $(CFLAGS) -m32 -MM $< | sed -e 's|$*.o|$@|' > $(@:.o=.d)
-
-$(BUILD_64)/%.o:	%.c
-	$(CC)  $(CFLAGS) -m64 -c -o $@ $<
-	@$(CC) $(CFLAGS) -m64 -MM $< | sed -e 's|$*.o|$@|' > $(@:.o=.d)
+$(BUILDDIR)/%.o:	%.c
+	$(CC)  $(CFLAGS) -c -o $@ $<
+	@$(CC) $(CFLAGS) -MM $< | sed -e 's|$*.o|$@|' > $(@:.o=.d)
 
 $(TARGETDIR):
 	$(MD) $(TARGETDIR)
 
-$(TARGETDIR)/64:
-	$(MD) $(TARGETDIR)/64
-
 clean:
-	$(RM) *~ *.bak $(OBJS_32) $(OBJS_32:.o=.d) $(OBJS_64) $(OBJS_64:.o=.d) $(TARGET_32) $(TARGET_64)
+	$(RM) *~ *.bak $(OBJS) $(OBJS:.o=.d) $(TARGET)
+
+# pull in dependency info
+-include $(OBJS:.o=.d)

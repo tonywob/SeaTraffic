@@ -1,28 +1,32 @@
 # -*-Makefile-*-
+# Universal (Apple silicon & Intel) binary. Requires Xcode command line tools.
+# Modified 22 December 2026 by Tony Wroblewski: universal build with version 4 of the SDK.
 
 include ../version.mak
 
-XPSDK=../../XPSDK213
+XPSDK=../../XPSDK430
+XPLANE=~/X-Plane\ 12
 
-CC=gcc
+CC=xcrun clang
 #BUILD=-g -DDEBUG
 #LDFLAGS=
 BUILD=-O3 -DNDEBUG
 LDFLAGS=-Wl,-x
 DEFINES=-DAPL=1 -DIBM=0 -DLIN=0 -DVERSION=$(VERSION)
-INC=-F$(XPSDK)/Libraries/Mac -I$(XPSDK)/CHeaders/XPLM -I$(XPSDK)/CHeaders/Widgets
-CFLAGS=-arch ppc -arch i586 -arch x86_64 -ffast-math -pipe -Wall -Winline -Wno-missing-braces -bundle -fvisibility=hidden -mmacosx-version-min=10.4 $(BUILD) $(DEFINES) $(INC)
+INC=-F$(XPSDK)/Libraries/Mac -I$(XPSDK)/CHeaders/XPLM
+CFLAGS=-arch arm64 -arch x86_64 -ffast-math -pipe -Wall -Wno-missing-braces -fvisibility=hidden -mmacosx-version-min=11.0 $(BUILD) $(DEFINES) $(INC)
 
 VPATH=
-SRC=models.c routes.c seatraffic.c
-LIBS=-framework XPLM -framework XPWidgets -framework OpenGL -framework CoreFoundation
-TARGETDIR=../$(PROJECT)
+SRC=ais.c draw.c live.c models.c net.c routes.c seatraffic.c
+LIBS=-framework XPLM -framework OpenGL
+TARGETDIR=../$(PROJECT)/mac_x64
 
 ############################################################################
 
 BUILDDIR=$(shell uname)
 OBJS=$(addprefix $(BUILDDIR)/, $(addsuffix .o, $(basename $(notdir $(SRC)))))
-TARGET=../$(PROJECT)/mac.xpl
+TARGET=$(TARGETDIR)/$(PROJECT).xpl
+INSTALLDIR=$(XPLANE)/Resources/plugins/$(PROJECT)
 
 RM=rm -f
 CP=cp -p
@@ -33,13 +37,12 @@ MD=mkdir -p
 all:	$(TARGET)
 
 install:	$(TARGET)
-	$(MD) ~/Desktop/X-Plane\ 9/Resources/plugins/$(PROJECT)
-	$(CP) $(TARGET) ~/Desktop/X-Plane\ 9/Resources/plugins/$(PROJECT)/
-	$(MD) ~/Desktop/X-Plane\ 10/Resources/plugins/$(PROJECT)
-	$(CP) $(TARGET) ~/Desktop/X-Plane\ 10/Resources/plugins/$(PROJECT)/
+	$(MD) $(INSTALLDIR)/mac_x64
+	$(CP) $(TARGET) $(INSTALLDIR)/mac_x64/
+	$(CP) ../$(PROJECT)/*.obj ../$(PROJECT)/*.dds ../$(PROJECT)/routes.txt $(INSTALLDIR)/
 
 $(TARGET):	$(OBJS)| $(TARGETDIR)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $+ $(LIBS)
+	$(CC) $(CFLAGS) -bundle $(LDFLAGS) -o $@ $+ $(LIBS)
 
 $(OBJS): | $(BUILDDIR)
 
